@@ -35,8 +35,8 @@ matches the request. Details: [platform UI record](../docs/progress/2026-09-11-p
   enable the mutually exclusive `game-activity` feature. Desktop Bevy/SDK features
   remain unchanged. The Android SDK identity crate runs without its unused legacy
   HTTP model-loader feature; the shipped roster still loads through Bevy.
-- Android starts with MSAA and directional shadows disabled, following Bevy 0.18's
-  conservative mobile driver defaults. Desktop rendering remains unchanged.
+- Android starts with MSAA disabled, following Bevy's conservative mobile driver
+  defaults. Directional shadows are on, as on desktop (December 2026).
 - Phone windows use fullscreen landscape, VSync, a 60 Hz reactive foreground loop
   and a lower-power background loop. The manifests allow both landscape directions.
 - Android assets are read through Bevy's APK AssetManager. Model-scale overrides
@@ -159,12 +159,24 @@ read-only and never clears logs, stops, installs or uninstalls the game. Existin
 reports are preserved; use a new output name for each attempt. Multiple devices
 require `--serial`. No developer build toolchain is needed, only Python and adb.
 
-For broader GPU coverage, a separate OpenGL ES fallback needs renderer feature
-selection, reduced graphics limits and actual device tests. Merely removing the
-Vulkan manifest requirement or adding ABI slices cannot implement it. This
-iteration adds diagnostics; it does not claim a working GLES fallback or a fix
-for a phone whose logs have not been collected. Keep the existing signing key
-and increase `versionCode` when distributing any corrected Android build.
+Renderer fallback (December 2026): the Android client compiles wgpu's Vulkan and
+OpenGL ES backends. Before Bevy builds its renderer, `client/src/platform/render_guard.rs`
+creates a Vulkan instance, adapter and device the way Bevy will. If that fails, or if
+the previous launch on Vulkan died before 120 frames and 5 seconds of rendering
+(the `omoba-render-state` file in the app's private folder still says
+`pending vulkan`), the game starts on GLES3. A GLES3 launch that dies too gives
+Vulkan another chance next time. Graphics settings are the same on both backends.
+
+Crash evidence without adb: every Rust panic is appended with a backtrace to
+`omoba-crash.log` in the private files folder, and `omoba-render.txt` records each
+launch's backend choice and the probed adapter. On the next start, `OmobaActivity`
+writes one report to `Downloads/Omoba/omoba-crash-<date>.txt` (and a copy in
+`Android/data/<package>/files/`) when Android recorded a crash, native crash, ANR,
+signal or low-memory kill, or the panic log changed. The report contains the device
+model and fingerprint, Android's exit record with readable strings from a native
+tombstone, both private logs and the app's own recent logcat lines. Nothing is uploaded.
+Keep the existing signing key and increase versionCode when distributing any
+corrected Android build.
 
 After an actual successful build, use the installed SDK's adb to install the debug
 APK on a consenting test device, then launch **Omoba Beta** from its icon. The

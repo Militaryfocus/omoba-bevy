@@ -394,8 +394,8 @@ fn setup_scene(
             illuminance: lighting_settings
                 .illuminance
                 .clamp(MIN_LIGHT_ILLUMINANCE, MAX_LIGHT_ILLUMINANCE),
-            // Bevy's Android example disables shadows for affected mobile drivers.
-            shadow_maps_enabled: !cfg!(target_os = "android"),
+            // Shadows are on for every platform, Android included.
+            shadow_maps_enabled: true,
             ..default()
         },
         Transform::from_rotation(sun_rotation(&lighting_settings, false)),
