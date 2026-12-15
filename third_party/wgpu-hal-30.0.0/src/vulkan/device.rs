@@ -1494,7 +1494,27 @@ impl crate::Device for super::Device {
             }
         }
 
-        let vk_info = vk::DescriptorSetLayoutCreateInfo::default()
+        // OMOBA patch: some Android drivers (Huawei Maleoon on Kirin, Android 12)
+        // crash inside vkCreateDescriptorSetLayout for a layout without bindings.
+        // An empty wgpu layout gets one placeholder uniform-buffer binding that no
+        // shader declares. It is never written: Vulkan requires valid descriptors
+        // only where a shader statically uses them. The pool reserves its slot.
+        if vk_bindings.is_empty() {
+            desc_count.uniform_buffer += 1;
+            vk_bindings.push(vk::DescriptorSetLayoutBinding {
+                binding: 0,
+                descriptor_type: vk::DescriptorType::UNIFORM_BUFFER,
+                descriptor_count: 1,
+                // No stage can access it, so it never counts against the
+                // per-stage descriptor limits of a pipeline layout.
+                stage_flags: vk::ShaderStageFlags::empty(),
+                p_immutable_samplers: ptr::null(),
+                _marker: Default::default(),
+            });
+            binding_flags.push(vk::DescriptorBindingFlags::empty());
+        }
+
+        let mut vk_info = vk::DescriptorSetLayoutCreateInfo::default()
             .bindings(&vk_bindings)
             .flags(if contains_binding_arrays {
                 vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL
@@ -1502,10 +1522,14 @@ impl crate::Device for super::Device {
                 vk::DescriptorSetLayoutCreateFlags::empty()
             });
 
+        // OMOBA patch: chain the descriptor-indexing binding flags only when a
+        // binding array needs them. Drivers without VK_EXT_descriptor_indexing
+        // then never see the structure.
         let mut binding_flag_info =
             vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&binding_flags);
-
-        let vk_info = vk_info.push_next(&mut binding_flag_info);
+        if contains_binding_arrays {
+            vk_info = vk_info.push_next(&mut binding_flag_info);
+        }
 
         let raw = unsafe {
             self.shared

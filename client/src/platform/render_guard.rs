@@ -1,19 +1,19 @@
 //! Android renderer guard: Vulkan first, an automatic OpenGL ES 3 fallback, and a
 //! crash log that survives the process.
 //!
-//! The official 0.44.0 APK closed silently on an Android 12 phone. The renderer had
-//! no fallback: wgpu was compiled with Vulkan only, so a missing or failing Vulkan
-//! driver ended the process before the first frame. This guard
-//!
-//! * probes Vulkan (instance, adapter and a device with Bevy's own feature/limit
-//!   request) before Bevy builds its renderer, and selects GLES3 when that fails;
-//! * records "pending <backend>" before the first frame and "stable <backend>"
-//!   once frames have been presented for a while. A launch that dies inside the
-//!   driver (a native crash cannot be caught) leaves "pending vulkan" behind, so
-//!   the next launch starts on GLES3 instead of crashing again;
-//! * appends every Rust panic with a backtrace to `omoba-crash.log` in the app's
+//! * Vulkan is probed (instance, adapter and a device with Bevy's own feature/limit
+//!   request) before Bevy builds its renderer; GLES3 is used when that fails.
+//! * The state file records, per build, which backends have failed and which one
+//!   the current launch is using ("pending"). A launch that dies inside the driver
+//!   (a native crash cannot be caught) leaves its backend pending, and the next
+//!   launch counts it as failed. A wgpu render error (Bevy's controlled exit) marks
+//!   the backend failed directly and is written to the crash log.
+//! * Vulkan is the main path. GLES3 is used only while Vulkan has failed and GLES3
+//!   has not. When both have failed the game stays on Vulkan instead of alternating.
+//!   A new build (version or versionCode) starts with a clean history.
+//! * Every Rust panic and render error is appended to `omoba-crash.log` in the app's
 //!   private files folder. `OmobaActivity` exports it, together with Android's own
-//!   exit record and the app's log, to Downloads/Omoba on the next start.
+//!   exit record and the app's log, to Download/Omoba on the next start.
 //!
 //! Graphics settings are not reduced on either backend.
 
@@ -26,6 +26,14 @@ const CRASH_LOG_LIMIT: u64 = 512 * 1024;
 /// Frames and seconds of presented rendering after which a backend counts as working.
 pub(crate) const STABLE_FRAMES: u32 = 120;
 pub(crate) const STABLE_SECONDS: f32 = 5.0;
+
+/// Identifies one installed build: the history resets when it changes.
+pub(crate) fn build_id() -> &'static str {
+    match option_env!("OMOBA_ANDROID_BUILD_ID") {
+        Some(id) if !id.is_empty() => id,
+        _ => env!("CARGO_PKG_VERSION"),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Backend {
@@ -58,59 +66,136 @@ impl Backend {
     }
 }
 
-/// What the previous launch left behind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LaunchState {
-    /// Rendering started on this backend but never became stable (the process died).
-    Pending(Backend),
-    /// This backend presented frames for [`STABLE_SECONDS`].
-    Stable(Backend),
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum Health {
+    #[default]
+    Unknown,
+    Ok,
+    Failed,
 }
 
-impl LaunchState {
-    pub(crate) fn encode(self) -> String {
+impl Health {
+    const fn name(self) -> &'static str {
         match self {
-            LaunchState::Pending(backend) => format!("pending {}", backend.name()),
-            LaunchState::Stable(backend) => format!("stable {}", backend.name()),
+            Health::Unknown => "unknown",
+            Health::Ok => "ok",
+            Health::Failed => "failed",
         }
     }
 
-    pub(crate) fn decode(text: &str) -> Option<Self> {
-        let mut words = text.split_whitespace();
-        let kind = words.next()?;
-        let backend = Backend::parse(words.next()?)?;
-        match kind {
-            "pending" => Some(LaunchState::Pending(backend)),
-            "stable" => Some(LaunchState::Stable(backend)),
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "unknown" => Some(Health::Unknown),
+            "ok" => Some(Health::Ok),
+            "failed" => Some(Health::Failed),
             _ => None,
         }
     }
 }
 
-/// The backend to try first, from the previous launch's record.
-pub(crate) fn choose_backend(previous: Option<LaunchState>) -> Backend {
-    match previous {
-        None | Some(LaunchState::Stable(Backend::Vulkan)) => Backend::Vulkan,
-        // The last Vulkan launch died before rendering became stable.
-        Some(LaunchState::Pending(Backend::Vulkan)) => Backend::Gles,
-        // Vulkan failed on this phone before; GLES3 works.
-        Some(LaunchState::Stable(Backend::Gles)) => Backend::Gles,
-        // GLES3 died too: try Vulkan again instead of locking the player out.
-        Some(LaunchState::Pending(Backend::Gles)) => Backend::Vulkan,
+/// Per-build record of what happened on each backend.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) struct History {
+    pub(crate) build: String,
+    pub(crate) vulkan: Health,
+    pub(crate) gles: Health,
+    /// The backend of a launch that has not reached stable rendering yet.
+    pub(crate) pending: Option<Backend>,
+}
+
+impl History {
+    pub(crate) fn fresh(build: &str) -> Self {
+        History {
+            build: build.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn health(&self, backend: Backend) -> Health {
+        match backend {
+            Backend::Vulkan => self.vulkan,
+            Backend::Gles => self.gles,
+        }
+    }
+
+    pub(crate) fn set(&mut self, backend: Backend, health: Health) {
+        match backend {
+            Backend::Vulkan => self.vulkan = health,
+            Backend::Gles => self.gles = health,
+        }
+    }
+
+    pub(crate) fn encode(&self) -> String {
+        format!(
+            "build {}\nvulkan {}\ngles {}\npending {}\n",
+            self.build,
+            self.vulkan.name(),
+            self.gles.name(),
+            self.pending.map_or("none", Backend::name)
+        )
+    }
+
+    /// Older single-line files ("pending vulkan") do not parse and start fresh.
+    pub(crate) fn decode(text: &str) -> Option<Self> {
+        let mut history = History::default();
+        let mut seen = 0;
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let (Some(key), Some(value)) = (words.next(), words.next()) else {
+                continue;
+            };
+            match key {
+                "build" => history.build = value.to_string(),
+                "vulkan" => history.vulkan = Health::parse(value)?,
+                "gles" => history.gles = Health::parse(value)?,
+                "pending" => {
+                    history.pending = match value {
+                        "none" => None,
+                        other => Some(Backend::parse(other)?),
+                    }
+                }
+                _ => continue,
+            }
+            seen += 1;
+        }
+        (seen == 4 && !history.build.is_empty()).then_some(history)
     }
 }
 
-pub(crate) fn read_state(dir: &Path) -> Option<LaunchState> {
+/// The history at the start of a launch: a new build starts clean, and a backend
+/// left pending by the previous launch (the process died) counts as failed.
+pub(crate) fn begin_launch(previous: Option<History>, build: &str) -> History {
+    let mut history = match previous {
+        Some(history) if history.build == build => history,
+        _ => History::fresh(build),
+    };
+    if let Some(backend) = history.pending.take() {
+        history.set(backend, Health::Failed);
+    }
+    history
+}
+
+/// Vulkan unless it failed while GLES3 has not. Both failed: stay on Vulkan.
+pub(crate) fn choose_backend(history: &History) -> Backend {
+    if history.vulkan == Health::Failed && history.gles != Health::Failed {
+        Backend::Gles
+    } else {
+        Backend::Vulkan
+    }
+}
+
+pub(crate) fn read_history(dir: &Path) -> Option<History> {
     std::fs::read_to_string(dir.join(STATE_FILE))
         .ok()
         .as_deref()
-        .and_then(LaunchState::decode)
+        .and_then(History::decode)
 }
 
-pub(crate) fn write_state(dir: &Path, state: LaunchState) {
+pub(crate) fn write_history(dir: &Path, history: &History) {
     let path = dir.join(STATE_FILE);
     let temporary = dir.join(format!("{STATE_FILE}.tmp"));
-    let written = std::fs::write(&temporary, state.encode())
+    let written = std::fs::write(&temporary, history.encode())
         .and_then(|()| std::fs::File::open(&temporary)?.sync_all())
         .and_then(|()| std::fs::rename(&temporary, &path));
     if let Err(error) = written {
@@ -154,26 +239,26 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
     }
 }
 
-fn append_panic(path: &Path, info: &std::panic::PanicHookInfo<'_>) {
+/// Appends one entry to the crash log that `OmobaActivity` exports.
+pub(crate) fn append_crash_entry(dir: &Path, title: &str, body: &str) {
     use std::io::Write;
-    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > CRASH_LOG_LIMIT) {
-        let _ = std::fs::remove_file(path);
+    let path = dir.join(CRASH_FILE);
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > CRASH_LOG_LIMIT) {
+        let _ = std::fs::remove_file(&path);
     }
     let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(path)
+        .open(&path)
     else {
         return;
     };
-    let thread = std::thread::current();
     let _ = writeln!(
         file,
-        "=== panic unix={} version={} thread={} ===\n{info}\n{}\n",
+        "=== {title} unix={} version={} build={} ===\n{body}\n",
         unix_seconds(),
         env!("CARGO_PKG_VERSION"),
-        thread.name().unwrap_or("unnamed"),
-        std::backtrace::Backtrace::force_capture(),
+        build_id(),
     );
     let _ = file.sync_all();
 }
@@ -183,10 +268,14 @@ pub fn install_crash_log() {
     let Some(dir) = data_dir() else {
         return;
     };
-    let path = dir.join(CRASH_FILE);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        append_panic(&path, info);
+        let thread = std::thread::current();
+        append_crash_entry(
+            &dir,
+            &format!("panic thread={}", thread.name().unwrap_or("unnamed")),
+            &format!("{info}\n{}", std::backtrace::Backtrace::force_capture()),
+        );
         previous(info);
     }));
 }
@@ -195,6 +284,7 @@ pub fn install_crash_log() {
 mod android {
     use super::*;
     use bevy::prelude::*;
+    use bevy::render::error_handler::{RenderError, RenderErrorPolicy};
 
     #[derive(Resource, Clone)]
     pub(crate) struct RenderGuard {
@@ -232,39 +322,68 @@ mod android {
             .map_err(|error| format!("Vulkan device on {} failed: {error}", info.name))?;
         drop(queue);
         drop(device);
+        let limits = adapter.limits();
         Ok(format!(
-            "{} ({:?}, driver {} {}, vendor 0x{:x} device 0x{:x})",
-            info.name, info.device_type, info.driver, info.driver_info, info.vendor, info.device
+            "{} ({:?}, driver {} {}, vendor 0x{:x} device 0x{:x}); features {:?}; \
+             limits: bind_groups {} bindings_per_group {} storage_buffers/stage {} \
+             uniform_buffers/stage {} sampled_textures/stage {} samplers/stage {} \
+             storage_textures/stage {} texture_2d {} uniform_buffer_binding {} \
+             storage_buffer_binding {}",
+            info.name,
+            info.device_type,
+            info.driver,
+            info.driver_info,
+            info.vendor,
+            info.device,
+            adapter.features(),
+            limits.max_bind_groups,
+            limits.max_bindings_per_bind_group,
+            limits.max_storage_buffers_per_shader_stage,
+            limits.max_uniform_buffers_per_shader_stage,
+            limits.max_sampled_textures_per_shader_stage,
+            limits.max_samplers_per_shader_stage,
+            limits.max_storage_textures_per_shader_stage,
+            limits.max_texture_dimension_2d,
+            limits.max_uniform_buffer_binding_size,
+            limits.max_storage_buffer_binding_size,
         ))
     }
 
     pub(crate) fn select(dir: &Path) -> Backend {
-        let previous = read_state(dir);
-        let mut backend = choose_backend(previous);
+        let previous = read_history(dir);
+        let mut history = begin_launch(previous.clone(), build_id());
         append_report(
             dir,
             &format!(
-                "launch {} previous={}",
+                "launch {} build {} previous=[{}] now vulkan={} gles={}",
                 env!("CARGO_PKG_VERSION"),
-                previous.map_or_else(|| "none".to_string(), LaunchState::encode)
+                build_id(),
+                previous.map_or_else(|| "none".to_string(), |h| h.encode().replace('\n', "; ")),
+                history.vulkan.name(),
+                history.gles.name(),
             ),
         );
+        let mut backend = choose_backend(&history);
         if backend == Backend::Vulkan {
-            // A driver crash inside the probe falls back on the next launch.
-            write_state(dir, LaunchState::Pending(Backend::Vulkan));
-            match std::panic::catch_unwind(vulkan_probe) {
-                Ok(Ok(adapter)) => append_report(dir, &format!("vulkan probe ok: {adapter}")),
-                Ok(Err(error)) => {
+            // A driver crash inside the probe counts as a Vulkan failure next launch.
+            history.pending = Some(Backend::Vulkan);
+            write_history(dir, &history);
+            let probe = std::panic::catch_unwind(vulkan_probe)
+                .unwrap_or_else(|_| Err("probe panicked (see omoba-crash.log)".to_string()));
+            match probe {
+                Ok(adapter) => append_report(dir, &format!("vulkan probe ok: {adapter}")),
+                Err(error) => {
                     append_report(dir, &format!("vulkan probe failed: {error}"));
-                    backend = Backend::Gles;
-                }
-                Err(_) => {
-                    append_report(dir, "vulkan probe panicked (see omoba-crash.log)");
-                    backend = Backend::Gles;
+                    history.set(Backend::Vulkan, Health::Failed);
+                    backend = choose_backend(&history);
+                    if backend == Backend::Vulkan {
+                        append_report(dir, "gles failed earlier too; staying on vulkan");
+                    }
                 }
             }
         }
-        write_state(dir, LaunchState::Pending(backend));
+        history.pending = Some(backend);
+        write_history(dir, &history);
         append_report(dir, &format!("selected {}", backend.name()));
         backend
     }
@@ -283,7 +402,11 @@ mod android {
         // Seconds since the first frame, not since process start.
         let first = *first_frame.get_or_insert(time.elapsed_secs());
         if *frames >= STABLE_FRAMES && time.elapsed_secs() - first >= STABLE_SECONDS {
-            write_state(&guard.dir, LaunchState::Stable(guard.backend));
+            let mut history =
+                read_history(&guard.dir).unwrap_or_else(|| History::fresh(build_id()));
+            history.set(guard.backend, Health::Ok);
+            history.pending = None;
+            write_history(&guard.dir, &history);
             append_report(
                 &guard.dir,
                 &format!("{} stable after {} frames", guard.backend.name(), *frames),
@@ -291,10 +414,38 @@ mod android {
             *done = true;
         }
     }
+
+    /// Bevy's default quits on any render error without leaving evidence. Record the
+    /// error and the backend's failure first, then quit the same way.
+    pub(crate) fn on_render_error(
+        error: &RenderError,
+        main_world: &mut World,
+        _render_world: &mut World,
+    ) -> RenderErrorPolicy {
+        bevy::log::error!("Quitting the application due to {:?} RenderError", error.ty);
+        if let Some(guard) = main_world.get_resource::<RenderGuard>().cloned() {
+            let mut history =
+                read_history(&guard.dir).unwrap_or_else(|| History::fresh(build_id()));
+            history.set(guard.backend, Health::Failed);
+            history.pending = None;
+            write_history(&guard.dir, &history);
+            append_report(
+                &guard.dir,
+                &format!("{} render error {:?}; marked failed", guard.backend.name(), error.ty),
+            );
+            append_crash_entry(
+                &guard.dir,
+                &format!("render error backend={} type={:?}", guard.backend.name(), error.ty),
+                &format!("{}\nsource: {:?}", error.description, error.source),
+            );
+        }
+        main_world.write_message(AppExit::error());
+        RenderErrorPolicy::StopRendering
+    }
 }
 
-/// Android: the RenderPlugin for the selected backend plus the stability marker.
-/// Other platforms keep Bevy's defaults and never call this.
+/// Android: the RenderPlugin for the selected backend plus the stability marker and
+/// the recording render-error handler. Other platforms keep Bevy's defaults.
 #[cfg(target_os = "android")]
 pub fn configure(app: &mut bevy::prelude::App) -> bevy::render::RenderPlugin {
     use bevy::prelude::*;
@@ -303,6 +454,9 @@ pub fn configure(app: &mut bevy::prelude::App) -> bevy::render::RenderPlugin {
         Some(dir) => {
             let backend = android::select(&dir);
             app.insert_resource(android::RenderGuard { dir, backend })
+                .insert_resource(bevy::render::error_handler::RenderErrorHandler(
+                    android::on_render_error,
+                ))
                 .add_systems(
                     Update,
                     android::mark_render_stable.run_if(resource_exists::<android::RenderGuard>),
@@ -325,38 +479,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn launch_state_round_trips() {
-        for backend in [Backend::Vulkan, Backend::Gles] {
-            for state in [LaunchState::Pending(backend), LaunchState::Stable(backend)] {
-                assert_eq!(LaunchState::decode(&state.encode()), Some(state));
-            }
-        }
-        assert_eq!(LaunchState::decode(""), None);
-        assert_eq!(LaunchState::decode("pending metal"), None);
-        assert_eq!(LaunchState::decode("broken vulkan"), None);
+    fn history_round_trips_and_old_files_start_fresh() {
+        let mut history = History::fresh("0.47.0+470104");
+        history.vulkan = Health::Failed;
+        history.gles = Health::Ok;
+        history.pending = Some(Backend::Gles);
+        assert_eq!(History::decode(&history.encode()), Some(history));
+        assert_eq!(History::decode("pending vulkan"), None);
+        assert_eq!(History::decode(""), None);
+        assert_eq!(History::decode("build x\nvulkan maybe\ngles ok\npending none\n"), None);
     }
 
     #[test]
-    fn a_crashed_vulkan_launch_falls_back_to_gles() {
-        assert_eq!(choose_backend(None), Backend::Vulkan);
-        assert_eq!(choose_backend(Some(LaunchState::Stable(Backend::Vulkan))), Backend::Vulkan);
-        assert_eq!(choose_backend(Some(LaunchState::Pending(Backend::Vulkan))), Backend::Gles);
-        assert_eq!(choose_backend(Some(LaunchState::Stable(Backend::Gles))), Backend::Gles);
-        // GLES died as well: Vulkan gets another chance.
-        assert_eq!(choose_backend(Some(LaunchState::Pending(Backend::Gles))), Backend::Vulkan);
+    fn a_crashed_vulkan_launch_falls_back_to_gles_once() {
+        let build = "b1";
+        let mut h = begin_launch(None, build);
+        assert_eq!(choose_backend(&h), Backend::Vulkan);
+        h.pending = Some(Backend::Vulkan); // process dies
+        let mut h = begin_launch(Some(h), build);
+        assert_eq!(h.vulkan, Health::Failed);
+        assert_eq!(choose_backend(&h), Backend::Gles);
+        h.pending = Some(Backend::Gles); // GLES dies as well
+        let mut h = begin_launch(Some(h), build);
+        assert_eq!(h.gles, Health::Failed);
+        // Both failed: stay on Vulkan, no alternation.
+        assert_eq!(choose_backend(&h), Backend::Vulkan);
+        h.pending = Some(Backend::Vulkan);
+        let h = begin_launch(Some(h), build);
+        assert_eq!(choose_backend(&h), Backend::Vulkan);
     }
 
     #[test]
-    fn state_file_survives_a_rewrite() {
+    fn a_new_build_retries_vulkan_and_success_sticks() {
+        let mut old = History::fresh("b1");
+        old.vulkan = Health::Failed;
+        old.gles = Health::Failed;
+        old.pending = Some(Backend::Gles);
+        let h = begin_launch(Some(old), "b2");
+        assert_eq!(h, History::fresh("b2"));
+        assert_eq!(choose_backend(&h), Backend::Vulkan);
+        let mut ok = History::fresh("b2");
+        ok.vulkan = Health::Failed;
+        ok.gles = Health::Ok;
+        assert_eq!(choose_backend(&begin_launch(Some(ok), "b2")), Backend::Gles);
+    }
+
+    #[test]
+    fn state_and_crash_files_are_written() {
         let dir = std::env::temp_dir().join(format!("omoba-render-guard-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(read_state(&dir), None);
-        write_state(&dir, LaunchState::Pending(Backend::Vulkan));
-        assert_eq!(read_state(&dir), Some(LaunchState::Pending(Backend::Vulkan)));
-        write_state(&dir, LaunchState::Stable(Backend::Gles));
-        assert_eq!(read_state(&dir), Some(LaunchState::Stable(Backend::Gles)));
+        assert_eq!(read_history(&dir), None);
+        let mut h = History::fresh("b1");
+        h.pending = Some(Backend::Vulkan);
+        write_history(&dir, &h);
+        assert_eq!(read_history(&dir), Some(h));
         append_report(&dir, "test line");
         assert!(std::fs::read_to_string(dir.join(REPORT_FILE)).unwrap().contains("test line"));
+        append_crash_entry(&dir, "render error backend=gles", "missing VERTEX_STORAGE");
+        let crash = std::fs::read_to_string(dir.join(CRASH_FILE)).unwrap();
+        assert!(crash.contains("render error backend=gles") && crash.contains("VERTEX_STORAGE"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

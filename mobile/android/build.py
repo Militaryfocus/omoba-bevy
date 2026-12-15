@@ -220,6 +220,7 @@ def main():
         return 0
     out = args.output.expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
+    version = re.search(r'(?ms)^\[workspace\.package\]\s*\n(?:(?!^\[).)*?^version\s*=\s*"([^"\n]+)"', (ROOT / "Cargo.toml").read_text()).group(1)
     packaged_libs = {}
     for abi in abis:
         rust_target, _ = ABIS[abi]
@@ -252,6 +253,8 @@ def main():
             "-C", "link-arg=-lc++abi",
         ])
         contour_env(env, args.contour, args.server, args.market)
+        # The renderer guard resets its backend failure history for every new build.
+        env["OMOBA_ANDROID_BUILD_ID"] = f"{version}+{args.version_code}"
         profile = "release" if args.release else "debug"
         run([tools["cargo"], "rustc", "--locked", "-p", "client", "--lib", "--target", rust_target,
              *(["--release"] if args.release else []), "--crate-type", "cdylib"], env=env)
@@ -262,7 +265,6 @@ def main():
         shutil.copy2(library, packaged_lib)
         run([paths["llvm-strip"], "--strip-debug", packaged_lib])
         packaged_libs[abi] = packaged_lib
-    version = re.search(r'(?ms)^\[workspace\.package\]\s*\n(?:(?!^\[).)*?^version\s*=\s*"([^"\n]+)"', (ROOT / "Cargo.toml").read_text()).group(1)
     manifest_text = manifest_for(Path(__file__).with_name("AndroidManifest.xml").read_text(), version,
                                  args.version_code, args.contour, args.market)
     manifest = out / "AndroidManifest.xml"
