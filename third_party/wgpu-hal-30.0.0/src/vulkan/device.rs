@@ -1494,24 +1494,6 @@ impl crate::Device for super::Device {
             }
         }
 
-        // OMOBA patch: some Android drivers (Huawei Maleoon on Kirin, Android 12)
-        // crash inside vkCreateDescriptorSetLayout for a layout without bindings.
-        // An empty wgpu layout gets one placeholder uniform-buffer binding that no
-        // shader declares. It is never written: Vulkan requires valid descriptors
-        // only where a shader statically uses them. The pool reserves its slot.
-        if vk_bindings.is_empty() {
-            desc_count.uniform_buffer += 1;
-            vk_bindings.push(vk::DescriptorSetLayoutBinding {
-                binding: 0,
-                descriptor_type: vk::DescriptorType::UNIFORM_BUFFER,
-                descriptor_count: 1,
-                stage_flags: vk::ShaderStageFlags::ALL,
-                p_immutable_samplers: ptr::null(),
-                _marker: Default::default(),
-            });
-            binding_flags.push(vk::DescriptorBindingFlags::empty());
-        }
-
         let mut vk_info = vk::DescriptorSetLayoutCreateInfo::default()
             .bindings(&vk_bindings)
             .flags(if contains_binding_arrays {
