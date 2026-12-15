@@ -114,8 +114,10 @@ public final class OmobaActivity extends NativeActivity {
             return;
         }
         prefs.edit().putLong("last_exit_ms", newestExit).putLong("last_panic_mtime", panicTime).apply();
+        boolean russian = "ru".equals(java.util.Locale.getDefault().getLanguage());
         android.widget.Toast.makeText(this,
-            "Отчёт о прошлом вылете сохранён: " + where, android.widget.Toast.LENGTH_LONG).show();
+            (russian ? "Отчёт о прошлом вылете сохранён: " : "Previous crash report saved: ") + where,
+            android.widget.Toast.LENGTH_LONG).show();
     }
 
     private String saveReport(String name, byte[] bytes) {
@@ -152,7 +154,7 @@ public final class OmobaActivity extends NativeActivity {
                         } finally {
                             out.close();
                         }
-                        where = "Загрузки/Omoba/" + name;
+                        where = "Download/Omoba/" + name;
                     }
                 }
             } catch (Throwable ignored) {

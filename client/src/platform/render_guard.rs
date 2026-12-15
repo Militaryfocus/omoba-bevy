@@ -273,13 +273,16 @@ mod android {
         guard: Res<RenderGuard>,
         time: Res<Time<Real>>,
         mut frames: Local<u32>,
+        mut first_frame: Local<Option<f32>>,
         mut done: Local<bool>,
     ) {
         if *done {
             return;
         }
         *frames += 1;
-        if *frames >= STABLE_FRAMES && time.elapsed_secs() >= STABLE_SECONDS {
+        // Seconds since the first frame, not since process start.
+        let first = *first_frame.get_or_insert(time.elapsed_secs());
+        if *frames >= STABLE_FRAMES && time.elapsed_secs() - first >= STABLE_SECONDS {
             write_state(&guard.dir, LaunchState::Stable(guard.backend));
             append_report(
                 &guard.dir,
