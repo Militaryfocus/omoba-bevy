@@ -163,16 +163,18 @@ Renderer fallback (December 2026): the Android client compiles wgpu's Vulkan and
 OpenGL ES backends. Before Bevy builds its renderer, `client/src/platform/render_guard.rs`
 creates a Vulkan instance, adapter and device the way Bevy will. If that fails, or if
 the previous launch on Vulkan died before 120 frames and 5 seconds of rendering
-(the `omoba-render-state` file in the app's private folder still says
-`pending vulkan`), the game starts on GLES3. A GLES3 launch that dies too gives
-Vulkan another chance next time. Graphics settings are the same on both backends.
+or quit on a wgpu render error, the game starts on GLES3. The history is kept per
+build (version and versionCode) in the app's private omoba-render-state file. When
+both backends have failed the game stays on Vulkan instead of alternating; a new
+build starts with a clean history. Graphics settings are the same on both backends.
 
 Crash evidence without adb: every Rust panic is appended with a backtrace to
 `omoba-crash.log` in the private files folder, and `omoba-render.txt` records each
 launch's backend choice and the probed adapter. On the next start, `OmobaActivity`
 writes one report to `Downloads/Omoba/omoba-crash-<date>.txt` (and a copy in
 `Android/data/<package>/files/`) when Android recorded a crash, native crash, ANR,
-signal or low-memory kill, or the panic log changed. The report contains the device
+signal or low-memory kill, or the crash log changed (a panic, or a wgpu render error
+that made Bevy quit). The report contains the device
 model and fingerprint, Android's exit record with readable strings from a native
 tombstone, both private logs and the app's own recent logcat lines. Nothing is uploaded.
 Keep the existing signing key and increase versionCode when distributing any

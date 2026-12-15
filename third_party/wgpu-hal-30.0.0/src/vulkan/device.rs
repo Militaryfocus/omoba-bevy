@@ -1505,7 +1505,9 @@ impl crate::Device for super::Device {
                 binding: 0,
                 descriptor_type: vk::DescriptorType::UNIFORM_BUFFER,
                 descriptor_count: 1,
-                stage_flags: vk::ShaderStageFlags::ALL,
+                // No stage can access it, so it never counts against the
+                // per-stage descriptor limits of a pipeline layout.
+                stage_flags: vk::ShaderStageFlags::empty(),
                 p_immutable_samplers: ptr::null(),
                 _marker: Default::default(),
             });
