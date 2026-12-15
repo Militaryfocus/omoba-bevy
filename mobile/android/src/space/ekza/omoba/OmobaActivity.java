@@ -109,11 +109,13 @@ public final class OmobaActivity extends NativeActivity {
             .format(new java.util.Date()) + ".txt";
         byte[] bytes = (head.toString() + report).getBytes("UTF-8");
         String where = saveReport(name, bytes);
-        prefs.edit().putLong("last_exit_ms", newestExit).putLong("last_panic_mtime", panicTime).apply();
-        if (where != null) {
-            android.widget.Toast.makeText(this,
-                "Отчёт о прошлом вылете сохранён: " + where, android.widget.Toast.LENGTH_LONG).show();
+        if (where == null) {
+            // Nothing was written: keep the checkpoints so the next start tries again.
+            return;
         }
+        prefs.edit().putLong("last_exit_ms", newestExit).putLong("last_panic_mtime", panicTime).apply();
+        android.widget.Toast.makeText(this,
+            "Отчёт о прошлом вылете сохранён: " + where, android.widget.Toast.LENGTH_LONG).show();
     }
 
     private String saveReport(String name, byte[] bytes) {
@@ -211,9 +213,11 @@ public final class OmobaActivity extends NativeActivity {
         try {
             Process process = Runtime.getRuntime().exec(
                 new String[] {"logcat", "-d", "-v", "threadtime", "-t", "1500"});
-            byte[] bytes = readLimited(process.getInputStream(), MAX_SECTION);
+            // Read everything, keep the newest MAX_SECTION bytes: the crash is at the end.
+            byte[] bytes = readLimited(process.getInputStream(), 16 * MAX_SECTION);
             process.destroy();
-            return new String(bytes, "UTF-8");
+            int start = Math.max(0, bytes.length - MAX_SECTION);
+            return new String(bytes, start, bytes.length - start, "UTF-8");
         } catch (Throwable error) {
             return "logcat unavailable: " + error;
         }
