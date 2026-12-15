@@ -232,9 +232,26 @@ mod android {
             .map_err(|error| format!("Vulkan device on {} failed: {error}", info.name))?;
         drop(queue);
         drop(device);
+        let limits = adapter.limits();
         Ok(format!(
-            "{} ({:?}, driver {} {}, vendor 0x{:x} device 0x{:x})",
-            info.name, info.device_type, info.driver, info.driver_info, info.vendor, info.device
+            "{} ({:?}, driver {} {}, vendor 0x{:x} device 0x{:x}); features {:?};              limits: bind_groups {} bindings_per_group {} storage_buffers/stage {}              uniform_buffers/stage {} sampled_textures/stage {} samplers/stage {}              storage_textures/stage {} texture_2d {} uniform_buffer_binding {}              storage_buffer_binding {}",
+            info.name,
+            info.device_type,
+            info.driver,
+            info.driver_info,
+            info.vendor,
+            info.device,
+            adapter.features(),
+            limits.max_bind_groups,
+            limits.max_bindings_per_bind_group,
+            limits.max_storage_buffers_per_shader_stage,
+            limits.max_uniform_buffers_per_shader_stage,
+            limits.max_sampled_textures_per_shader_stage,
+            limits.max_samplers_per_shader_stage,
+            limits.max_storage_textures_per_shader_stage,
+            limits.max_texture_dimension_2d,
+            limits.max_uniform_buffer_binding_size,
+            limits.max_storage_buffer_binding_size,
         ))
     }
 
