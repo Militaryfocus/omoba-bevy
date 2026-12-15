@@ -9,6 +9,7 @@ use std::path::PathBuf;
 #[cfg(target_os = "android")]
 mod android_browser;
 mod match_attention;
+pub mod render_guard;
 mod ui_profile;
 pub(crate) use ui_profile::{UiProfile, ui_profile};
 

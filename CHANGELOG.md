@@ -5,6 +5,16 @@ All notable changes are recorded here. The canonical version is
 
 ## [Unreleased]
 
+- Keep Android phones whose Vulkan driver is missing or fails from closing
+  silently on launch. The client now ships the OpenGL ES 3 backend too. It
+  probes Vulkan before the renderer starts and switches to GLES3 when the
+  probe fails, or when the previous launch died before rendering became
+  stable. Every panic is appended to a private crash log; on the next start
+  the game saves it, Android's exit record and its own log lines as one text
+  file in Downloads/Omoba. Directional shadows are now on for Android as on
+  every other platform. `build.py --release` builds the native library with
+  Cargo's release profile.
+
 - Warrior's basic attack, Guard Bash, Heroic Strike and Rampage now resolve
   at melee contact in Classic and Shard Causeway. The equipped blade leaves
   a short trail through the swing, impacts follow confirmed hits, and Battle

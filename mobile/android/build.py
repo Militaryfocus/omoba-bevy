@@ -121,8 +121,9 @@ def build_activity(out: Path, javac: str, d8: Path, android_jar: Path) -> Path:
     classes.mkdir(exist_ok=True)
     dex.mkdir(exist_ok=True)
     run([javac, "--release", "8", "-classpath", android_jar, "-d", classes, source])
-    run([d8, "--min-api", str(API), "--lib", android_jar, "--output", dex,
-         classes / "space/ekza/omoba/OmobaActivity.class"])
+    # Every compiled class (nested or synthetic ones included) goes into the dex.
+    class_files = sorted((classes / "space/ekza/omoba").glob("*.class"))
+    run([d8, "--min-api", str(API), "--lib", android_jar, "--output", dex, *class_files])
     return dex / "classes.dex"
 
 
@@ -139,6 +140,9 @@ def main():
     parser.add_argument("--market", choices=tuple(MARKETS), default="global",
                         help="global (default) or a market's own app, e.g. ru (space.ekza.omoba.ru)")
     parser.add_argument("--version-code", type=int, default=1)
+    parser.add_argument("--release", action="store_true",
+                        help="compile the native library with Cargo's release profile (optimized, "
+                             "no debug assertions); still signed with the local debug key")
     parser.add_argument("--universal", action="store_true",
                          help="build all supported ABIs (arm64-v8a, armeabi-v7a, x86_64) into one APK "
                               "instead of arm64-v8a only; only worth it when a device's real ABI is unknown "
@@ -248,9 +252,10 @@ def main():
             "-C", "link-arg=-lc++abi",
         ])
         contour_env(env, args.contour, args.server, args.market)
+        profile = "release" if args.release else "debug"
         run([tools["cargo"], "rustc", "--locked", "-p", "client", "--lib", "--target", rust_target,
-             "--crate-type", "cdylib"], env=env)
-        library = out / f"cargo/{rust_target}/debug/libclient.so"
+             *(["--release"] if args.release else []), "--crate-type", "cdylib"], env=env)
+        library = out / f"cargo/{rust_target}/{profile}/libclient.so"
         if not library.is_file():
             raise RuntimeError(f"Cargo produced no expected native library: {library}")
         packaged_lib = out / f"libclient-{abi}.so"

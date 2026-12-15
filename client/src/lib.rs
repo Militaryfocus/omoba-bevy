@@ -96,6 +96,8 @@ use sprite::PlayerVisualMode;
 
 #[bevy_main]
 pub fn main() {
+    // Android: panics go to the app's private crash log, exported on the next start.
+    platform::render_guard::install_crash_log();
     shared::catalog::ensure_loaded();
     account_region::install();
     // Before the app (and its logger) exists, like the roster summary.
@@ -170,6 +172,9 @@ pub fn main() {
             ..default()
         })
         .set(platform::window_plugin());
+    // Android: Vulkan when it works, otherwise GLES3 (probe plus last-launch record).
+    #[cfg(target_os = "android")]
+    let default_plugins = default_plugins.set(platform::render_guard::configure(&mut app));
     #[cfg(feature = "qa")]
     let default_plugins = qa::offscreen::configure(&mut app, default_plugins);
     app.add_plugins(default_plugins)

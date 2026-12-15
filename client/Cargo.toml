@@ -34,6 +34,9 @@ ekza-bevy-sdk = { workspace = true, features = ["default"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.21.1"
+# Bevy compiles wgpu with Vulkan only. The GLES backend is the automatic fallback for
+# phones whose Vulkan driver is missing or fails (platform/render_guard.rs).
+wgpu = { version = "=30.0.0", default-features = false, features = ["vulkan", "gles"] }
 bevy = { version = "=0.20.1", default-features = false, features = [
     "default_app", "2d_bevy_render", "3d_bevy_render", "ui_bevy_render",
     "scene", "audio", "picking", "std", "bevy_winit", "default_font",
