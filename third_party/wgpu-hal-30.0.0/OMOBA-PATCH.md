@@ -4,10 +4,26 @@ This is the published wgpu-hal 30.0.0 crate with the upstream allocator fix from
 
 Remove the local Cargo patch when the pinned renderer resolves to a wgpu-hal release containing upstream commit `573944a9712a91601c8ed508e615b23cd84a7489`.
 
-# Empty descriptor set layouts on Huawei Maleoon
+# Descriptor layout flags on Huawei Maleoon (experimental)
 
-A HUAWEI MIA-LX9 (Kirin, Maleoon driver libmaleoon_v200.so, Android 12) crashed with SIGSEGV inside
-vkCreateDescriptorSetLayout when Bevy's prepass created its empty bind group layout
-(bevy_pbr prepass init_prepass_view_bind_group). src/vulkan/device.rs now gives an empty layout one
-placeholder uniform-buffer binding that no shader declares and that is never written (Vulkan requires valid descriptors only where a shader uses them) and chains
-VkDescriptorSetLayoutBindingFlagsCreateInfo only for layouts with binding arrays.
+On HUAWEI MIA-LX9 (Android API 31, Kirin 8020, Maleoon 920C B280,
+vendor 0x19e5, device 0x20011000), Vulkan device creation succeeded, but
+Bevy's render startup crashed in the vendor driver while creating a bind
+group layout from the PBR prepass.
+
+The HAL already creates an empty Vulkan descriptor set layout without a
+pNext chain during device initialization (adapter.rs). This candidate
+therefore isolates the unnecessary binding-flags pNext chain: append it only
+when binding arrays actually require descriptor indexing. Preserve the
+original binding counts and shader-stage descriptor budgets; do not inject
+a dummy binding. The initial hypothesis that a zero-entry layout itself is
+the trigger is not yet established.
+
+The Android startup probe now exercises an empty bind group layout and its
+allocation, with validation error scopes and progress markers before the
+native calls. A successful probe is not a full rendering test.
+
+Acceptance: release arm64 build, fresh launch and repeated launch on the
+affected phone, actual main menu and offline 5v5 match rendering, and
+regression checks on other Vulkan adapters. GLES compatibility remains a
+separate problem. No changes to assets or graphics settings.
