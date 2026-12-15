@@ -203,7 +203,7 @@ mod android {
     }
 
     /// Creates a Vulkan device the way Bevy will and drops it again.
-    fn vulkan_probe() -> Result<String, String> {
+    fn vulkan_probe(dir: &Path) -> Result<String, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -230,6 +230,31 @@ mod android {
         };
         let (device, queue) = bevy::tasks::block_on(adapter.request_device(&descriptor))
             .map_err(|error| format!("Vulkan device on {} failed: {error}", info.name))?;
+        // Device creation alone succeeded on Maleoon B280, but Bevy's prepass
+        // subsequently crashed while creating a bind group layout. Exercise the
+        // empty layout and its allocation before declaring the probe successful.
+        append_report(dir, "vulkan probe: creating empty bind group layout");
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("omoba-vulkan-probe-empty"),
+            entries: &[],
+        });
+        if let Some(error) = bevy::tasks::block_on(scope.pop()) {
+            return Err(format!("Vulkan empty layout validation failed: {error}"));
+        }
+        append_report(dir, "vulkan probe: allocating empty bind group");
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("omoba-vulkan-probe-empty-group"),
+            layout: &layout,
+            entries: &[],
+        });
+        if let Some(error) = bevy::tasks::block_on(scope.pop()) {
+            return Err(format!("Vulkan empty group validation failed: {error}"));
+        }
+        drop(group);
+        drop(layout);
+        append_report(dir, "vulkan probe: empty bind group passed");
         drop(queue);
         drop(device);
         let limits = adapter.limits();
@@ -269,7 +294,7 @@ mod android {
         if backend == Backend::Vulkan {
             // A driver crash inside the probe falls back on the next launch.
             write_state(dir, LaunchState::Pending(Backend::Vulkan));
-            match std::panic::catch_unwind(vulkan_probe) {
+            match std::panic::catch_unwind(|| vulkan_probe(dir)) {
                 Ok(Ok(adapter)) => append_report(dir, &format!("vulkan probe ok: {adapter}")),
                 Ok(Err(error)) => {
                     append_report(dir, &format!("vulkan probe failed: {error}"));
